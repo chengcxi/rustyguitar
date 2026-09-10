@@ -1,0 +1,23 @@
+[package]
+name = "serenade_tutor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core data model + PDF tab parser + pitch detector for the Serenade Tutor"
+
+[lib]
+name = "serenade_tutor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "extract"
+path = "src/bin/extract.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+lopdf = "0.34"
+
+[dev-dependencies]
+image = "0.25"

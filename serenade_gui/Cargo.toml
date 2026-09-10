@@ -1,0 +1,15 @@
+[package]
+name = "serenade_tutor_gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Desktop GUI for the Serenade Tutor (classical guitar note & song learning)"
+
+[dependencies]
+serenade_tutor = { path = "../serenade_core" }
+egui = "0.29"
+eframe = "0.29"
+cpal = "0.15"
+dasp_sample = "0.11"
+anyhow = "1"
+serde_json = "1"
