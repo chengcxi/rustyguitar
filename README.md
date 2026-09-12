@@ -1,8 +1,8 @@
 # Rusty Guitar 🎸
 
 An interactive **desktop app** that teaches you to play a piece of music on the
-**classical guitar**, one note at a time. It ships with the example piece —
-Franz Schubert's *Serenade* (classical-guitar arrangement, D major, 3/4) — and
+**classical guitar**, one note at a time. It ships with the example piece :
+Franz Schubert's *Serenade* (classical-guitar arrangement, D major, 3/4) : and
 turns any guitar-tab PDF into a guided practice session.
 
 It is written in Rust and uses:
@@ -12,13 +12,13 @@ It is written in Rust and uses:
 | GUI          | [`egui`](https://github.com/emilk/egui) / `eframe` (immediate-mode GUI) |
 | Microphone   | `cpal` (real-time audio input)                              |
 | Pitch detect | A from-scratch **YIN** monophonic pitch detector (`serenade_core/src/pitch.rs`) |
-| Reference    | **Karplus–Strong plucked-string** model (`serenade_gui/src/audio.rs`) — a real guitar pluck, not a sine buzzer |
+| Reference    | **Karplus–Strong plucked-string** model (`serenade_gui/src/audio.rs`) : a real guitar pluck, not a sine buzzer |
 | Note database | Internal, authoritative `serenade_core/src/notes.rs`       |
 | PDF parsing  | `lopdf` (vector text + line extraction for tablature)       |
 
 ---
 
-## What it does — the five requested features
+## What it does : the five requested features
 
 1. **Input a sheet-music / tab PDF.** Open the bundled example, or load a
    song file. For any tab PDF, run the included converter
@@ -71,29 +71,29 @@ cargo run -p serenade_tutor_gui -- --check
 
 ## Controls
 
-- **Play / Pause / Stop** — start, hold, or reset the guided playback.
-- **Next note / Prev note** — step beat-by-beat.
-- **Pacer speed** slider — 0.25× (very slow) to 1.0× (normal).
-- **Sheet music** / **Sheet + tab** — choose whether to show just the standard
+- **Play / Pause / Stop** : start, hold, or reset the guided playback.
+- **Next note / Prev note** : step beat-by-beat.
+- **Pacer speed** slider : 0.25× (very slow) to 1.0× (normal).
+- **Sheet music** / **Sheet + tab** : choose whether to show just the standard
   notation or notation plus the 6-line tablature.
-- **Hide note name / how to play** — self-test mode.
-- **Microphone check** — live pitch feedback (green = correct, red = wrong).
+- **Hide note name / how to play** : self-test mode.
+- **Microphone check** : live pitch feedback (green = correct, red = wrong).
   Use the **Enable microphone** button to grant access.
-- **Play reference tone** — hear the current target pitch.
-- **Chord** drop-down — follow the piece's current notes, or pick a fixed
+- **Play reference tone** : hear the current target pitch.
+- **Chord** drop-down : follow the piece's current notes, or pick a fixed
   reference chord: A–G in major, minor and 7th form (standard open voicings,
   ordered 6th → 1st string). The shape is shown as six slots, e.g. `022100`.
-- **Play reference** + **Pick/Strum** — audition the reference sonority on
+- **Play reference** + **Pick/Strum** : audition the reference sonority on
   demand. Pick (the default) sounds all strings at once, like fingerpicking;
   Strum staggers them (0–40 ms) where the tab calls for it.
-- **Tone** (bass / middle / treble) — 3-band EQ (±12 dB) shaping the whole
+- **Tone** (bass / middle / treble) : 3-band EQ (±12 dB) shaping the whole
   reference sound: add bass warmth or tame metallic treble. Flat = 0 dB.
-- **String tuners** — one strip per string (6th = low E … 1st = high e):
+- **String tuners** : one strip per string (6th = low E … 1st = high e):
   fine-tune ±100 cents with a needle readout, mute single strings, or pluck
-  (▶) each open string. Tuners shape the reference tone only — microphone
+  (▶) each open string. Tuners shape the reference tone only : microphone
   pitch feedback always uses the true target pitch.
-- **Previous/next measure**, **Beginning** — navigation.
-- **Example / Open JSON… / Open PDF…** — load songs.
+- **Previous/next measure**, **Beginning** : navigation.
+- **Example / Open JSON… / Open PDF…** : load songs.
 
 ---
 
@@ -154,20 +154,20 @@ now a **Karplus–Strong plucked-string** physical model: each note of the curre
 chord starts a noise-burst delay line that rings and decays like a plucked
 guitar string. Details that make it easy to follow:
 
-- **Pitch-correct sustain** — the loop damping is compensated per frequency, so
+- **Pitch-correct sustain** : the loop damping is compensated per frequency, so
   bass strings ring ~3.7 s and treble strings ~1.7 s (a fixed damping made low
   notes die within a period and sound like a thud).
-- **Every beat re-articulates** — even a repeated identical chord is re-plucked,
+- **Every beat re-articulates** : even a repeated identical chord is re-plucked,
   so you hear each note change while following along.
-- **Chords stay clean** — per-string excitation/character plus soft clipping
+- **Chords stay clean** : per-string excitation/character plus soft clipping
   means 3–4 note chords sound full without harsh digital clipping.
-- **Click-free** — switching the tone off releases the strings with a short
+- **Click-free** : switching the tone off releases the strings with a short
   fade instead of cutting to zero.
-- **Panic-free audio thread** — all seed arithmetic wraps by construction (this
+- **Panic-free audio thread** : all seed arithmetic wraps by construction (this
   previously crashed on chords with 3+ notes); covered by unit tests.
 
 The implementation is verified to produce a periodic tone at the correct pitch
-(≤ ~5 cents error, inaudible) with a natural attack → decay envelope — see
+(≤ ~5 cents error, inaudible) with a natural attack → decay envelope : see
 `serenade_core/examples/ks.rs`.
 
 ## Notation conventions
@@ -180,7 +180,7 @@ The staff renderer (`serenade_gui/src/sheet.rs`, layout in
   (up below the middle line, down on/above it), per-beat beams, flags, and
   rhythmic rests for gaps.
 - Short per-note ledger lines; explicit ♯ on every altered note
-  (beginner-edition style — no key signature is drawn); left-hand finger numbers
+  (beginner-edition style : no key signature is drawn); left-hand finger numbers
   (1–4, 0 = open) beside each head, as in the printed sheet.
 - The tab staff shows fret numbers on the correct string lines
   (e = string 1 at top … E = string 6), matching the fretboard chart.
@@ -195,7 +195,7 @@ notes can't be derived from tab alone).
 
 1. `cpal` captures the microphone and keeps the most recent ~0.2 s of mono audio.
 2. Each frame, the **YIN** algorithm computes the fundamental frequency
-   (the algorithm is self-contained — no ML model, no FFT dependency).
+   (the algorithm is self-contained : no ML model, no FFT dependency).
 3. The detected frequency (Hz) is compared in *cents* to the target note’s
    frequency (from the note database, `440·2^((midi−69)/12)`). Within tolerance
    → **green**; a clear pitch outside tolerance → **red**.
@@ -244,9 +244,4 @@ cargo test -p serenade_tutor_gui      # audio-thread regression tests (3 tests)
 cargo run -p serenade_tutor_gui -- --check   # song-model smoke test
 cargo run -p serenade_tutor --example ks      # verify the plucked-string tone
 cargo run -p serenade_tutor --example checkjson -- examples/schubert_serenade.json
-```
-
-## License
-
-MIT. The example arrangement is © 2019 Allen Mathews LLC (classicalguitarshed.com).
 ```

@@ -104,6 +104,7 @@ pub struct Synth {
     stream: Option<cpal::Stream>,
     target: Arc<Mutex<Target>>,
     tone: Arc<Mutex<Tone>>,
+    pick: Arc<Mutex<Pick>>,
 }
 
 impl Synth {
@@ -112,6 +113,7 @@ impl Synth {
             stream: None,
             target: Arc::new(Mutex::new(Target::default())),
             tone: Arc::new(Mutex::new(Tone::default())),
+            pick: Arc::new(Mutex::new(Pick::default())),
         }
     }
 
@@ -122,6 +124,14 @@ impl Synth {
         t.bass_db = bass_db;
         t.mid_db = mid_db;
         t.treble_db = treble_db;
+    }
+
+    /// Set the pluck excitation (softness 0..1, attack level).  Takes effect
+    /// on newly plucked strings.
+    pub fn set_pick(&self, softness: f32, level: f32) {
+        let mut p = self.pick.lock().unwrap();
+        p.softness = softness;
+        p.level = level;
     }
 
     pub fn streaming(&self) -> bool {
@@ -136,10 +146,11 @@ impl Synth {
         let channels = config.channels() as usize;
         let target = self.target.clone();
         let tone = self.tone.clone();
+        let pick = self.pick.clone();
         let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => build_output::<f32>(&device, config.config(), target, sample_rate, channels, tone)?,
-            cpal::SampleFormat::I16 => build_output::<i16>(&device, config.config(), target, sample_rate, channels, tone)?,
-            cpal::SampleFormat::U16 => build_output::<u16>(&device, config.config(), target, sample_rate, channels, tone)?,
+            cpal::SampleFormat::F32 => build_output::<f32>(&device, config.config(), target, sample_rate, channels, tone, pick)?,
+            cpal::SampleFormat::I16 => build_output::<i16>(&device, config.config(), target, sample_rate, channels, tone, pick)?,
+            cpal::SampleFormat::U16 => build_output::<u16>(&device, config.config(), target, sample_rate, channels, tone, pick)?,
             _ => return Err("unsupported output format".into()),
         };
         stream.play().map_err(|e| format!("could not start audio output: {e}"))?;
@@ -179,23 +190,65 @@ struct Voice {
 }
 
 impl Voice {
-    /// Create a plucked string of the given frequency with a noise-burst
-    /// excitation.  `seed` differentiates simultaneous strings in a chord.
-    fn new(freq: f32, sample_rate: f32, seed: u32, blend: f32) -> Voice {
+    /// Create a plucked string of the given frequency with a **modal pluck**
+    /// excitation: the delay line is filled with a harmonic series whose
+    /// envelope `|sin(PI*k*p)| / k^alpha` models a string plucked at position
+    /// `p = 1/5` (over the soundhole).  `seed` randomises the harmonic phases
+    /// (deterministically) so simultaneous chord strings never phase-lock;
+    /// `softness` (0..0.95) steepens the falloff from a bright snap
+    /// (alpha = 0.8) toward a dark fleshy pick (alpha ~ 2.1), with the
+    /// default 0.7 (alpha ~ 1.8) matched to a recorded nylon-string
+    /// reference; `level` sets the attack force (burst peak amplitude).
+    fn new(freq: f32, sample_rate: f32, seed: u32, blend: f32, softness: f32, level: f32) -> Voice {
+        use std::f32::consts::PI;
+        let level = level.clamp(0.05, 1.0);
         let freq = freq.clamp(20.0, sample_rate * 0.25);
         let n = ((sample_rate / freq).round() as usize).clamp(8, 4096);
-        let mut buf = Vec::with_capacity(n);
+        let alpha = 0.8 + 1.4 * softness.clamp(0.0, 0.95);
+        let kmax = 64.min(n / 2 - 1);
         let mut s = seed.wrapping_mul(0x9E3779B9).wrapping_add(freq.to_bits());
-        let mut prev = 0.0_f32;
-        for _ in 0..n {
+        let mut next01 = || {
             s ^= s << 13;
             s ^= s >> 17;
             s ^= s << 5;
-            let noise = (s as f32 / u32::MAX as f32) * 2.0 - 1.0;
-            // Slightly low-passed excitation: a warm pluck, not a harsh snap.
-            let warm = noise * 0.65 + prev * 0.35;
-            prev = warm;
-            buf.push(warm * 0.9);
+            s as f32 / u32::MAX as f32
+        };
+        // Harmonic series with (seeded) random phases.
+        let mut buf = vec![0.0_f32; n];
+        for k in 1..=kmax {
+            let env = (PI * k as f32 * 0.2).sin().abs() / (k as f32).powf(alpha);
+            let phase = next01() * 2.0 * PI;
+            let step = 2.0 * PI * k as f32 / n as f32;
+            for (i, slot) in buf.iter_mut().enumerate() {
+                *slot += env * (step * i as f32 + phase).cos();
+            }
+        }
+        // A breath of low-passed noise keeps the very first period from
+        // sounding perfectly periodic (a real nail attack is chaotic).
+        let modal_peak = buf.iter().map(|x| x.abs()).fold(1e-9_f32, f32::max);
+        let fc = (8.0 * freq).min(sample_rate * 0.3);
+        let a = (-2.0 * PI * fc / sample_rate).exp();
+        let mut tex = vec![0.0_f32; n];
+        for slot in tex.iter_mut() {
+            *slot = next01() * 2.0 - 1.0;
+        }
+        for _ in 0..2 {
+            let mut prev = 0.0_f32;
+            for slot in tex.iter_mut() {
+                prev = *slot * (1.0 - a) + prev * a;
+                *slot = prev;
+            }
+        }
+        let tex_peak = tex.iter().map(|x| x.abs()).fold(1e-9_f32, f32::max);
+        let g = 0.1 * modal_peak / tex_peak;
+        for (b, t) in buf.iter_mut().zip(tex.iter()) {
+            *b += g * t;
+        }
+        // Peak-normalise so `level` means attack force, whatever alpha does.
+        let peak = buf.iter().map(|x| x.abs()).fold(1e-9_f32, f32::max);
+        let g = level / peak;
+        for b in buf.iter_mut() {
+            *b *= g;
         }
         Voice { buf, idx: 0, damping: damping_for(freq, sample_rate), blend }
     }
@@ -219,6 +272,14 @@ fn mix_seed(i: usize) -> u32 {
     0x1234_5678u32.wrapping_add((i as u32).wrapping_mul(0x9E37_79B9))
 }
 
+/// Mix normalisation for a chord of `n` voices: `0.6 / sqrt(n)` keeps the
+/// summed level (and hence loudness) roughly constant however many strings
+/// sound, so chords stay in the clipper's clean region instead of saturating
+/// into metallic intermodulation hash.
+fn mix_norm(n_voices: usize) -> f32 {
+    0.6 / (n_voices.max(1) as f32).sqrt()
+}
+
 /// Per-sample loop gain giving a natural, pitch-correct sustain: bass strings
 /// ring longer than treble strings (T60 ≈ 3.7 s at 82 Hz → ≈ 1.7 s at 330 Hz).
 /// Always in (0, 1), so the loop is unconditionally stable.
@@ -240,6 +301,23 @@ pub struct Tone {
     pub bass_db: f32,
     pub mid_db: f32,
     pub treble_db: f32,
+}
+
+/// Shared pluck-excitation controls: `softness` 0..1 darkens the attack from
+/// a bright snap toward a fleshy pick, `level` sets the attack force.
+/// Applied to each newly plucked string (a real pick can't change mid-ring).
+#[derive(Clone, Debug)]
+pub struct Pick {
+    pub softness: f32,
+    pub level: f32,
+}
+
+impl Default for Pick {
+    fn default() -> Self {
+        // Guitar-like voicing: modal pluck (alpha ~ 1.8) matched to a recorded
+        // nylon-string reference, at near-full attack force.
+        Pick { softness: 0.7, level: 0.9 }
+    }
 }
 
 /// One RBJ-cookbook biquad (Direct Form I).  Coefficients are recomputed from
@@ -391,6 +469,7 @@ fn build_output<T>(
     sample_rate: f32,
     channels: usize,
     tone: Arc<Mutex<Tone>>,
+    pick: Arc<Mutex<Pick>>,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::Sample + cpal::SizedSample + dasp_sample::FromSample<f32>,
@@ -407,6 +486,7 @@ where
                 let tgt = target.lock().unwrap().clone();
                 let tone_now = tone.lock().unwrap().clone();
                 stack.set_gains(tone_now.bass_db, tone_now.mid_db, tone_now.treble_db);
+                let pick_now = pick.lock().unwrap().clone();
                 // (Re)pluck whenever a new beat arrives — even for a repeated
                 // identical chord, so the user hears every note change.
                 if tgt.gen != built_gen {
@@ -425,7 +505,7 @@ where
                                 // chord voices don't phase-cancel each other.
                                 let blend = 0.5 + ((i % 3) as f32 - 1.0) * 0.04;
                                 (
-                                    Voice::new(f, sample_rate, mix_seed(i), blend),
+                                    Voice::new(f, sample_rate, mix_seed(i), blend, pick_now.softness, pick_now.level),
                                     clock + i as u64 * gap,
                                 )
                             })
@@ -434,6 +514,7 @@ where
                     }
                 }
                 let releasing = tgt.freqs.is_empty();
+                let norm = mix_norm(voices.len());
                 for frame in out.chunks_mut(channels) {
                     let mut s = 0.0_f32;
                     if !voices.is_empty() {
@@ -445,7 +526,7 @@ where
                             }
                         }
                         clock += 1;
-                        s *= 0.5; // per-voice level
+                        s *= norm; // chord-size-compensated level (no clipper slam)
                         if releasing {
                             release *= 0.9995; // ~0.1 s fade to silence
                             if release < 0.002 {
@@ -497,7 +578,7 @@ mod tests {
 
     #[test]
     fn voice_output_is_bounded_and_alive() {
-        let mut v = Voice::new(110.0, 44100.0, mix_seed(0), 0.5);
+        let mut v = Voice::new(110.0, 44100.0, mix_seed(0), 0.5, 0.7, 0.9);
         let mut peak = 0.0f32;
         for _ in 0..13230 {
             peak = peak.max(v.next().abs());
@@ -579,5 +660,147 @@ mod tests {
         s.set_tone(3.0, -2.0, 5.0);
         let t = s.tone.lock().unwrap();
         assert_eq!((t.bass_db, t.mid_db, t.treble_db), (3.0, -2.0, 5.0));
+    }
+
+    #[test]
+    fn pick_softness_darkens_excitation() {
+        let raw = Voice::new(110.0, 44100.0, mix_seed(0), 0.5, 0.0, 0.9);
+        let soft = Voice::new(110.0, 44100.0, mix_seed(0), 0.5, 0.9, 0.9);
+        // Mean adjacent-sample jump = high-frequency content of the burst.
+        let roughness = |v: &Voice| {
+            v.buf.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / v.buf.len() as f32
+        };
+        let r_raw = roughness(&raw);
+        let r_soft = roughness(&soft);
+        assert!(r_raw > 0.0, "bright excitation is silent ({r_raw})");
+        assert!(r_soft < 0.5 * r_raw, "softness 0.9 barely smooths ({r_soft} vs {r_raw})");
+    }
+
+    #[test]
+    fn pick_level_scales_attack() {
+        let loud = Voice::new(110.0, 44100.0, mix_seed(0), 0.5, 0.0, 1.0);
+        let quiet = Voice::new(110.0, 44100.0, mix_seed(0), 0.5, 0.0, 0.5);
+        let peak = |v: &Voice| v.buf.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        let (pl, pq) = (peak(&loud), peak(&quiet));
+        assert!((pl - 1.0).abs() < 0.1, "full-level peak {pl}");
+        assert!((pq - 0.5).abs() < 0.05, "half-level peak {pq}");
+    }
+
+    #[test]
+    fn set_pick_updates_shared_state() {
+        let s = Synth::new();
+        s.set_pick(0.7, 0.5);
+        let p = s.pick.lock().unwrap();
+        assert_eq!((p.softness, p.level), (0.7, 0.5));
+    }
+
+    /// Offline renderer for timbre analysis: writes one 2 s pluck per open
+    /// string through the exact live chain (mix norm -> tone stack -> tanh).
+    /// Only runs when SERENADE_RENDER is set, so plain `cargo test` stays fast.
+    #[test]
+    fn render_string_samples_for_analysis() {
+        if std::env::var("SERENADE_RENDER").is_err() {
+            return;
+        }
+        fn write_wav(path: &str, samples: &[f32]) {
+            let data_len = samples.len() * 2;
+            let mut v = Vec::with_capacity(44 + data_len);
+            v.extend_from_slice(b"RIFF");
+            v.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+            v.extend_from_slice(b"WAVEfmt ");
+            v.extend_from_slice(&16u32.to_le_bytes());
+            v.extend_from_slice(&1u16.to_le_bytes());
+            v.extend_from_slice(&1u16.to_le_bytes());
+            v.extend_from_slice(&44100u32.to_le_bytes());
+            v.extend_from_slice(&88200u32.to_le_bytes());
+            v.extend_from_slice(&2u16.to_le_bytes());
+            v.extend_from_slice(&16u16.to_le_bytes());
+            v.extend_from_slice(b"data");
+            v.extend_from_slice(&(data_len as u32).to_le_bytes());
+            for &s in samples {
+                v.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+            }
+            std::fs::write(path, v).unwrap();
+        }
+        std::fs::create_dir_all("/home/user/renders").unwrap();
+        let pick = Pick::default();
+        for (name, freq) in
+            [("E2", 82.41), ("A2", 110.0), ("D3", 146.83), ("G3", 196.0), ("B3", 246.94), ("E4", 329.63)]
+        {
+            let mut voice = Voice::new(freq, 44100.0, mix_seed(0), 0.5, pick.softness, pick.level);
+            let mut stack = ToneStack::new(44100.0); // flat: raw synth voicing
+            let norm = mix_norm(1);
+            let samples: Vec<f32> = (0..88200)
+                .map(|_| stack.process(voice.next() * norm).tanh() * 0.85)
+                .collect();
+            write_wav(&format!("/home/user/renders/synth_{name}.wav"), &samples);
+        }
+    }
+
+    /// Hann-windowed Goertzel magnitude at `freq` over `samples`.
+    fn goertzel(samples: &[f32], freq: f32, sample_rate: f32) -> f32 {
+        let w = 2.0 * PI * freq / sample_rate;
+        let coeff = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0.0_f32, 0.0_f32);
+        let n = samples.len() as f32;
+        for (i, &x) in samples.iter().enumerate() {
+            let hann = 0.5 - 0.5 * (2.0 * PI * i as f32 / n).cos();
+            let s0 = x * hann + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        (s1 * s1 + s2 * s2 - coeff * s1 * s2).sqrt()
+    }
+
+    #[test]
+    fn pluck_envelope_matches_nylon_reference() {
+        // Attack-window harmonic balance of an A2 pluck must sit in the
+        // mellow nylon-string envelope fitted to the reference recording
+        // (H2 ~ -6, H3 ~ -12, H4 ~ -20 dB, H5 pick-notch below -22 dB).
+        // Checked across seeds: no draw may produce harsh spikes.
+        for seed_idx in 0..3 {
+            let mut v = Voice::new(110.0, 44100.0, mix_seed(seed_idx), 0.5, 0.7, 0.9);
+            let out: Vec<f32> = (0..4410).map(|_| v.next()).collect();
+            let win = &out[882..4410];
+            let h = |k: f32| goertzel(win, 110.0 * k, 44100.0);
+            let h1 = h(1.0);
+            let db = |k: f32| 20.0 * (h(k) / h1).log10();
+            assert!((-10.0..=-3.0).contains(&db(2.0)), "seed {seed_idx}: H2 = {:.1} dB", db(2.0));
+            assert!((-17.0..=-8.0).contains(&db(3.0)), "seed {seed_idx}: H3 = {:.1} dB", db(3.0));
+            assert!((-26.0..=-14.0).contains(&db(4.0)), "seed {seed_idx}: H4 = {:.1} dB", db(4.0));
+            assert!(db(5.0) < -22.0, "seed {seed_idx}: pick notch H5 = {:.1} dB", db(5.0));
+            assert!(db(6.0) < -18.0, "seed {seed_idx}: H6 = {:.1} dB", db(6.0));
+        }
+    }
+
+    #[test]
+    fn mix_norm_compensates_chord_size() {
+        assert_eq!(mix_norm(0), 0.6); // never divides by zero
+        assert_eq!(mix_norm(1), 0.6);
+        assert!((mix_norm(4) - 0.3).abs() < 1e-6);
+        assert!(mix_norm(6) < mix_norm(2));
+    }
+
+    #[test]
+    fn chord_mix_does_not_slam_clipper() {
+        // Six open strings at once: the normalised mix must stay comfortably
+        // below saturation (tanh is ~linear there), otherwise chords gain
+        // metallic intermodulation hash.
+        let freqs = [82.41, 110.0, 146.83, 196.0, 246.94, 329.63];
+        let mut voices: Vec<Voice> = freqs
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| Voice::new(f, 44100.0, mix_seed(i), 0.5, 0.7, 0.9))
+            .collect();
+        let norm = mix_norm(voices.len());
+        let mut peak = 0.0f32;
+        for _ in 0..44100 {
+            let mut s = 0.0;
+            for v in voices.iter_mut() {
+                s += v.next();
+            }
+            peak = peak.max((s * norm).abs());
+        }
+        assert!(peak < 0.95, "6-string chord peaks at {peak}");
     }
 }

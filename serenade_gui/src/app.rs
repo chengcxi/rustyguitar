@@ -80,6 +80,9 @@ pub struct App {
     tone_bass: f32,
     tone_mid: f32,
     tone_treble: f32,
+    /// Pluck excitation: softness 0..1 (0 = bright snap) and attack level.
+    pick_softness: f32,
+    pick_level: f32,
 
     feedback: Option<bool>,
     last_pitch: Option<f64>,
@@ -88,6 +91,8 @@ pub struct App {
 
     path_input: String,
     status: Option<String>,
+    /// A native file-picker dialog running in a background thread, if any.
+    browse_rx: Option<std::sync::mpsc::Receiver<String>>,
 }
 
 impl App {
@@ -117,12 +122,15 @@ impl App {
             tone_bass: 0.0,
             tone_mid: 0.0,
             tone_treble: 0.0,
+            pick_softness: 0.7,
+            pick_level: 0.9,
             feedback: None,
             last_pitch: None,
             last_pitch_time: Instant::now() - std::time::Duration::from_secs(5),
             pitch_tolerance_cents: 70.0,
             path_input: String::new(),
             status: Some("Loaded the bundled example: Schubert's Serenade.".to_string()),
+            browse_rx: None,
         }
     }
 
@@ -340,9 +348,10 @@ impl App {
                 }
                 Err(e) => {
                     self.status = Some(format!(
-                        "Could not read that PDF: {e}\n\nTip: some PDFs (e.g. Sibelius CID-encoded sheets) \
-                         store letters as font glyphs that can't be decoded here. Use the bundled \
-                         converter (python3 tools/extract_tab.py song.pdf song.json) then Open JSON."
+                        "Could not read that PDF: {e}\n\nTip: the scanner reads vector tab staffs \
+                         (a 6-line tab with fret numbers; CID-encoded text is decoded). Scanned \
+                         images don't work — and notation-only pages are skipped automatically, \
+                         so make sure the PDF has notation+tab pages."
                     ));
                 }
         }
@@ -365,6 +374,19 @@ impl App {
             Err(e) => self.status = Some(format!("Could not read {path}: {e}")),
         }
     }
+
+    /// Open a file by path, choosing PDF or JSON handling from the extension.
+    fn load_path(&mut self, path: &str) {
+        match classify_path(path) {
+            PathKind::Json => self.open_json(path),
+            PathKind::Pdf => self.open_pdf(path),
+            PathKind::Unsupported => {
+                self.status = Some(format!(
+                    "Unsupported file type: {path}\nPlease use a .pdf or .json song file."
+                ));
+            }
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -373,6 +395,44 @@ impl eframe::App for App {
 
         self.update_playback(ctx);
         self.update_mic(ctx);
+
+        // A file picked in the background native dialog, if it just closed.
+        enum Receive { Waiting, Got(String), Done }
+        let received = match self.browse_rx.as_ref() {
+            None => Receive::Done,
+            Some(rx) => match rx.try_recv() {
+                Ok(p) => Receive::Got(p),
+                Err(std::sync::mpsc::TryRecvError::Empty) => Receive::Waiting,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Receive::Done,
+            },
+        };
+        match received {
+            Receive::Got(path) => {
+                self.browse_rx = None;
+                if path.is_empty() {
+                    self.status = Some("No file selected.".into());
+                } else {
+                    self.path_input = path.clone();
+                    self.load_path(&path);
+                }
+            }
+            Receive::Done => self.browse_rx = None,
+            Receive::Waiting => {}
+        }
+
+        // Files dragged & dropped onto the window.
+        let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+        if !dropped.is_empty() {
+            if let Some(path) = dropped.iter().find_map(|f| f.path.clone()) {
+                let p = path.display().to_string();
+                self.path_input = p.clone();
+                self.load_path(&p);
+            } else {
+                self.status = Some(
+                    "That drop had no file path — drag the file in from your file manager.".into(),
+                );
+            }
+        }
 
         // ---------------- top panel ----------------
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
@@ -396,9 +456,21 @@ impl eframe::App for App {
                     let p = self.path_input.clone();
                     self.open_pdf(&p);
                 }
+                if ui.button("Browse…").clicked() && self.browse_rx.is_none() {
+                    let (tx, rx) = std::sync::mpsc::channel::<String>();
+                    self.browse_rx = Some(rx);
+                    self.status = Some("Opening file picker…".into());
+                    std::thread::spawn(move || {
+                        let answer = match pick_file_dialog() {
+                            PickOutcome::Path(p) => p,
+                            PickOutcome::Cancelled | PickOutcome::Unavailable => String::new(),
+                        };
+                        let _ = tx.send(answer);
+                    });
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.path_input)
-                        .hint_text("path to a .pdf or .json file")
+                        .hint_text("path to a .pdf or .json — or drop a file onto the window")
                         .desired_width(280.0),
                 );
             });
@@ -573,6 +645,21 @@ impl eframe::App for App {
             self.synth.set_tone(self.tone_bass, self.tone_mid, self.tone_treble);
 
             ui.add_space(4.0);
+            ui.label(RichText::new("Pick").strong());
+            ui.label(
+                RichText::new("Shapes the pluck attack itself (applies to newly plucked notes).")
+                    .small()
+                    .color(Color32::from_gray(100)),
+            );
+            percent_row(ui, "Softness    ", &mut self.pick_softness, 0.0..=0.95);
+            percent_row(ui, "Attack level", &mut self.pick_level, 0.1..=1.0);
+            if ui.button("Reset pick").clicked() {
+                self.pick_softness = 0.7;
+                self.pick_level = 0.9;
+            }
+            self.synth.set_pick(self.pick_softness, self.pick_level);
+
+            ui.add_space(4.0);
             ui.label(RichText::new("String tuners").strong());
             ui.label(
                 RichText::new(
@@ -704,6 +791,15 @@ fn note_color(feedback: Option<bool>) -> Color32 {
     }
 }
 
+/// One percent slider row: monospace label plus a live `%` readout.
+fn percent_row(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).monospace());
+        ui.add(egui::Slider::new(v, range).show_value(false).fixed_decimals(2).step_by(0.01));
+        ui.label(RichText::new(format!("{:.0}%", *v * 100.0)).small());
+    });
+}
+
 /// One EQ slider row: monospace label (all 6 chars wide, so the sliders
 /// line up) plus a live dB readout.
 fn tone_row(ui: &mut egui::Ui, label: &str, db: &mut f32) {
@@ -815,6 +911,113 @@ pub fn headless_check() -> anyhow::Result<String> {
     ))
 }
 
+
+// ------------------------------------------------------------ file opening ---
+
+/// What kind of song file a path points at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathKind {
+    Pdf,
+    Json,
+    Unsupported,
+}
+
+fn classify_path(p: &str) -> PathKind {
+    let lower = p.trim().to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        PathKind::Json
+    } else if lower.ends_with(".pdf") {
+        PathKind::Pdf
+    } else {
+        PathKind::Unsupported
+    }
+}
+
+/// Outcome of a native file-picker attempt.
+enum PickOutcome {
+    /// The user picked this path.
+    Path(String),
+    /// The user closed the dialog without choosing.
+    Cancelled,
+    /// No dialog tool is available on this machine.
+    Unavailable,
+}
+
+/// Open a native "open file" dialog without extra dependencies by shelling out
+/// to the desktop's dialog tool: `zenity` (GNOME and most Linux distros),
+/// `kdialog` (KDE), `osascript` (macOS) or PowerShell (Windows).  Only a
+/// *failure to spawn* falls through to the next tool; once a dialog runs, its
+/// answer (picked or cancelled) is final.
+fn pick_file_dialog() -> PickOutcome {
+    #[cfg(target_os = "windows")]
+    {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object \
+System.Windows.Forms.OpenFileDialog; $d.Filter = 'Song files (*.pdf;*.json)|*.pdf;*.json'; \
+if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return PickOutcome::Path(s);
+            }
+            return PickOutcome::Cancelled;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // A headless box (CI, SSH) has no dialog to show — don't pretend.
+        let has_display = std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some();
+        #[cfg(not(target_os = "macos"))]
+        let has_display = has_display;
+        #[cfg(target_os = "macos")]
+        let has_display = true;
+        if has_display {
+            if let Ok(out) = std::process::Command::new("zenity")
+                .args([
+                    "--file-selection",
+                    "--title=Open song",
+                    "--file-filter=Songs | *.pdf *.json",
+                ])
+                .output()
+            {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return PickOutcome::Path(s);
+                }
+                return PickOutcome::Cancelled; // closed / cancelled
+            }
+            if let Ok(out) = std::process::Command::new("kdialog")
+                .args(["--getopenfilename", ".", "*.pdf *.json | Song files"])
+                .output()
+            {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return PickOutcome::Path(s);
+                }
+                return PickOutcome::Cancelled;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let script = "POSIX path of (choose file of type {\"pdf\", \"json\"})";
+            if let Ok(out) = std::process::Command::new("osascript")
+                .args(["-e", script])
+                .output()
+            {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return PickOutcome::Path(s);
+                }
+                return PickOutcome::Cancelled;
+            }
+        }
+    }
+    PickOutcome::Unavailable
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -828,5 +1031,23 @@ mod tests {
     fn strum_articulation_uses_slider() {
         assert_eq!(articulation_stagger(Articulation::Strum, 12.0), 12.0);
         assert_eq!(articulation_stagger(Articulation::Strum, -5.0), 0.0);
+    }
+
+    #[test]
+    fn paths_are_classified_by_extension() {
+        assert_eq!(classify_path("song.pdf"), PathKind::Pdf);
+        assert_eq!(classify_path("/home/you/Moonlight-A4.PDF"), PathKind::Pdf);
+        assert_eq!(classify_path("  song.json "), PathKind::Json);
+        assert_eq!(classify_path("song.mid"), PathKind::Unsupported);
+        assert_eq!(classify_path("no-extension"), PathKind::Unsupported);
+    }
+
+    #[test]
+    fn headless_pick_reports_unavailable() {
+        // In the test environment there is no display, so the dialog chain
+        // must degrade to `Unavailable` instead of hanging or panicking.
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            assert!(matches!(pick_file_dialog(), PickOutcome::Unavailable));
+        }
     }
 }
