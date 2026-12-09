@@ -571,6 +571,26 @@ mod tests {
         assert_eq!(cols.len(), 2);
     }
 
+    /// REGRESSION (see docs/omr-decoding-analysis.md): tab rows must be
+    /// numbered from the *top* line down (string 1 = high e).  PDF y grows
+    /// upward, so the first tab line in ascending y is the 6th string.  This
+    /// test pins the direction explicitly: a single digit on the topmost line
+    /// must become string 1, and the same digit on the bottom line string 6.
+    #[test]
+    fn tab_rows_are_numbered_from_the_top_line_down() {
+        let tablines = lines(); // ascending y
+        // topmost line (largest y) holds fret 3, bottom line holds fret 3 too
+        let texts = vec![
+            (100.0, 137.5, 8.0, "3".to_string()), // topmost drawn line
+            (200.0, 100.0, 8.0, "3".to_string()), // bottom drawn line
+        ];
+        let cols = group_events(&texts, &tablines);
+        assert_eq!(cols.len(), 2);
+        // nearest-line index in `tablines` order (0 = lowest y = 6th string)
+        assert_eq!(cols[0].1, vec![(5, 3)]); // bottom line -> 6th string row
+        assert_eq!(cols[1].1, vec![(0, 3)]); // top line -> 1st string row
+    }
+
     #[test]
     fn non_numeric_runs_are_ignored() {
         let tablines = lines();

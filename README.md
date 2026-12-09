@@ -121,6 +121,33 @@ reason the app bundles the Python converter as the reliable PDF→JSON path, and
 **Open PDF…** may report a friendly error suggesting it. The bundled example is
 already embedded in the app, so it works out of the box with no conversion.
 
+### Measured status of both decoders (and why a vision model is not the next step)
+
+`docs/omr-decoding-analysis.md` scores `extract.rs` and `tools/pdf2song.py`
+against the *exact* note model of the bundled example, using eight generated
+fixtures that carry the same music but different PDF encodings. The harness is
+committed under `tools/omr_eval/`. Headlines:
+
+- On a plain born-digital tab PDF, `pdf2song.py` reads **100 %** of the 887
+  notes; the Rust `extract.rs` path currently reads them but puts **every note
+  on the wrong string** (it numbers tab rows bottom-up, while PDF y grows
+  upward), scoring 45 % as a multiset and 14 % measure-aligned.
+- Both decoders find **no tab staff at all** when tab lines are spaced 11 pt
+  instead of 7.5 pt, or when staff lines are drawn as filled rectangles rather
+  than strokes — the line-clustering tolerances assume one engraving style.
+- Scanned pages and digits drawn as font outlines with no text layer are 0 %
+  for any rule-based decoder; that is the only class that genuinely needs pixels.
+- With the rules repaired (string direction, staff chosen by digit evidence,
+  wider clustering bands) the Rust path reaches **100 %** on all three
+  vector/text fixtures with **no model at all**.
+
+So: repair the decoder first, then add a small raster fallback (classical CV plus
+a tiny fret-digit detector) for image-only inputs, and only then consider a
+pretrained model. Licences and sizes of the candidate pretrained models are in
+the analysis document (note that `homr` is AGPL-3.0 and 133 MB of ONNX weights,
+and the only public *guitar-tab-specific* model, `kk9293/guitar-tab-omr`, is
+trained on clean digital exports, not scans).
+
 ---
 
 ## The internal note database
