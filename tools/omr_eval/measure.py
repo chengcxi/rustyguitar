@@ -101,7 +101,8 @@ def rhythm_score(path):
                 chord_durs = [c.dur for c in bar.chords]
                 rest_durs = [r.dur for r in bar.rests]
                 if (R.partition_ok_optional(chord_durs, rest_durs, beats, 1)
-                        or R.partition_ok_optional(chord_durs, rest_durs, beats, 2)):
+                        or R.partition_ok_optional(chord_durs, rest_durs, beats, 2)
+                        or R.partition_ok_optional(chord_durs, rest_durs, beats, 3)):
                     ok += 1
                 else:
                     bad += 1

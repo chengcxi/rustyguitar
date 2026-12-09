@@ -711,6 +711,29 @@ def bars_of(pg, system: D.System, meter: tuple[int, int]):
     return bars
 
 
+def cap_by_next_onset(bar: Bar, beats: float) -> None:
+    """A note cannot outlast the gap to the next onset in its own voice.
+
+    In these scores a longer value in the same voice is always written as a
+    tie, so a value that overruns the next onset of its stem-direction voice is
+    a misread (a misplaced dot, or a beam miscounted).  The gap is the true
+    upper bound; a tie that should have lengthened it is invisible to us, so we
+    only ever shorten, never lengthen.
+    """
+    for voice in (0, 1):
+        group = sorted((c for c in bar.chords if c.voice == voice),
+                       key=lambda c: c.pos)
+        for i, c in enumerate(group):
+            if i + 1 < len(group):
+                room = group[i + 1].pos - c.pos
+            else:
+                room = bar.x1 - c.pos
+            # 12ths of a beat, with a little slack for engraver tolerance
+            limit = room / max(1e-6, (bar.x1 - bar.x0)) * beats
+            if c.dur > limit + 0.34:
+                c.dur = max(0.25, min(c.dur, round(limit * 12) / 12 or 0.25))
+
+
 def solve_rests(bar: Bar, beats: float) -> None:
     """Place each rest in the voice that makes the measure add up.
 

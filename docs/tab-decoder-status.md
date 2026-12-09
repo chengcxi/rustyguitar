@@ -68,30 +68,56 @@ semibreve + 12 eighth-triplets per 4/4 bar.
 
 ## 3. What is not exact yet
 
-Bars whose values fill the printed meter:
+Bars whose note values fill the printed meter:
 
-| | read purely from the ink | after the meter solver |
-|---|---|---|
-| serenade | 5 / 82 | 52 / 82 |
-| moonlight | 29 / 69 | 45 / 69 |
+| | chords alone | chords + rests | after the meter solver |
+|---|---|---|---|
+| serenade | 5 / 82 | 26 / 82 | 52 / 82 |
+| moonlight | 29 / 69 | 38 / 69 | 45 / 69 |
 
 `solve.py` searches, per bar, the readings the ink *permits* (an unbeamed filled
-note may be a crotchet or a quaver whose flag is invisible; a note may be tied
-onward) for the cheapest assignment in which every voice fills the bar. It does
-not drop or invent onsets. Remaining blockers, by size:
+note may be a crotchet, or a quaver whose flag is not in the file; a hollow note
+may be a minim, dotted minim or semibreve) for the cheapest assignment in which
+every voice fills the bar. It never drops or invents an onset.
 
-1. **The invisible rests.** The serenade's first page of tab has one quaver
-   rest per bar in the melody voice; the accompaniment then needs 3.5 beats of
-   beamed quavers against a 3-beat bar. The missing half-beat is simply not in
-   the file at any position we can locate. Any decoder that does not receive a
-   hint here has to invent it.
-2. **Ties** on re-articulated tab notes (serenade 22/22 → 20/21 onsets).
-3. **Column assignment of stemless heads.** A semibreve that begins a bar keeps
-   borrowing a neighbour's stem, which changes which voice it lands in (the
-   Moonlight's `2.0` semibreves). Tightening the stem test fixes the semibreves
-   but breaks other notes — needs the column rule, not a threshold.
-4. **Implicit triplets** (a `3` omitted): correct in the accompaniment, can
+### The worked counter-example
+
+Serenade, page 4, bar 1 is fully readable and correct:
+
+```
+upper voice:  quaver rest + 5 beamed quavers      = 3 beats
+lower voice:  dotted minim                         = 3 beats
+```
+
+Bar 2 of the same system is not, and the reason is structural rather than a
+threshold. Reading the printed page: the upper voice is
+
+```
+1/8 rest, D4 1/8, then (A4 1/8 A4 1/8 A4 1/8 | A4 1/8 A4 1/8 - 1/8)
+```
+
+where every A4 keeps its notehead *unbeamed*; the beams continue only as the
+vertical stems of the accompaniment below the staff. The A4s are therefore
+indistinguishable, in the vector data and in the rendered page alike, from
+crotchets — the engraving draws their beams as the accompaniment's stems. Our
+decoder reads them as crotchets, which is what they look like, and the bar then
+cannot add up.
+
+The remaining causes, in order:
+
+1. **Beams that coincide with the other voice's stems** (above). Fixing this
+   needs the *inside* of the bar to be reconciled against the tab's attacks:
+   the tab prints a new attack at each A4, and the meter says the run is 1/8s.
+2. **Stemless heads changing columns.** A semibreve at a bar's start keeps
+   borrowing a neighbour's stem (Moonlight `2.0` semibreves that should be
+   whole-bar `4.0`), which puts it in the wrong voice.
+3. **Ties** on re-articulated tab notes (serenade onset counts 22→20, 24→23).
+4. **Implicit triplets** (a `3` omitted) — right in the accompaniment, can
    misfire elsewhere.
+
+Nothing in this list is a matter of tuning a threshold: each one needs the
+tab attack columns and the printed meter used as *constraints inside* the bar,
+which is the next piece of work (see §5).
 
 ## 4. Why `extract.rs` is untouched
 
