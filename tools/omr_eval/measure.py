@@ -12,7 +12,7 @@ Three independent checks, all geometric (no model, no network):
              meter in one voice, or be partitionable into voices that do
 """
 import sys
-import pymupdf, decode_real as D, rhythm as R
+import pymupdf, decode_real as D, rhythm as R, decide as DEC
 
 TUNING = {**D.OPEN_STANDARD, 6: 38}          # serenade is in drop-D
 NAT = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
@@ -58,7 +58,7 @@ def structure(path):
             systems += 1
             gl = D.glyphs(pg)
             cols = D.columns(D.tab_digits(gl, s.tab))
-            heads, rests, dots, tm = R.rests_and_heads(pg, s.staff)
+            heads, rests, dots, tm, _fl = R.rests_and_heads(pg, s.staff)
             heads = R.attach_accidentals(heads)
             R.attach_stems(heads, R.stems(pg, s.staff), s.staff)
             R.apply_dots(heads, dots, s.staff)
@@ -79,6 +79,7 @@ def structure(path):
 
 
 score_detail = []
+pure_ok = [0]
 
 
 def rhythm_score(path):
@@ -95,15 +96,16 @@ def rhythm_score(path):
             meter = carried if carried[0] else (4, 4)
             beats = meter[0] * 4.0 / meter[1]
             for bar in R.bars_of(pg, s, meter):
+                got = DEC.solve(bar.chords, beats, rests=bar.rests)
                 # The note *values* are what we are judging: every chord must
                 # be used by a voice that fills the bar exactly.  A spare rest
                 # (courtesy rests are printed here) may be left over.
                 chord_durs = [c.dur for c in bar.chords]
                 rest_durs = [r.dur for r in bar.rests]
-                if (R.partition_ok_optional(chord_durs, rest_durs, beats, 1)
-                        or R.partition_ok_optional(chord_durs, rest_durs, beats, 2)
-                        or R.partition_ok_optional(chord_durs, rest_durs, beats, 3)):
+                if got is not None:
                     ok += 1
+                    if got[0] == 0:
+                        pure_ok[0] += 1
                 else:
                     bad += 1
                     score_detail.append((pg.number - 1, chord_durs, rest_durs))
@@ -119,7 +121,8 @@ def main():
         print(f"  structure: {m}/{systems} systems with tab columns == notation onsets"
               f"  (mismatches tab/notated: {sorted(diffs)[:6]})")
         print(f"  pitch    : {ok}/{ok + bad} single-note columns agree with the staff")
-        print(f"  rhythm   : {rok}/{rok + rbad} measures partition exactly into the meter")
+        print(f"  rhythm   : {rok}/{rok + rbad} bars decided under the meter"
+              f"  ({pure_ok[0]} of them at zero hidden-detail cost)")
 
 
 if __name__ == "__main__":

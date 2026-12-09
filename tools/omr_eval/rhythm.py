@@ -35,12 +35,17 @@ import pymupdf
 
 import decode_real as D
 
-REST_DUR = {"\u2030": 0.5, "\u0152": 1.0, "j": 0.25, "n": 0.125, "m": 0.75}
+# glyph -> printed rest value.  'j' is NOT here: it is a quaver flag, drawn
+# as a glyph whose left edge sits on the stem, and it must not be counted as a
+# rest.  'm' is a mordent ornament, also not a rest.
+REST_DUR = {"\u2030": 0.5, "\u0152": 1.0}
+# glyphs that are flags when they touch a stem
+FLAG_GLYPHS = {"j": 1, "J": 2}
 HEAD_FILLED = "\u0153"      # œ
 HEAD_HOLLOW = "\u02d9"      # ˙
 HEAD_WHOLE = "w"
 DOT = "\u2122"              # ™
-ACCIDENTALS = {"#": 1, "\u266f": 1, "b": -1, "\u266d": -1}
+ACCIDENTALS = {"#": 1, "\u266f": 1, "b": -1, "\u266d": -1, "n": 0, "\u266e": 0}
 
 
 @dataclass
@@ -60,6 +65,7 @@ class Head:
     acc: int = 0
     tuplet: int = 0       # number of notes in the tuplet this head belongs to
     stem_tip: float | None = None
+    flags: int = 0        # printed flags at the stem tip (0 = none)
 
     @property
     def cx(self) -> float:
@@ -206,7 +212,10 @@ def beams(pg, staff: D.StaffRow) -> list[tuple[float, float, float, float, float
         if not (space * 0.30 <= thick <= space * 2.2):
             continue
         r = dr["rect"]
-        if r.width < space * 1.5:
+        # a beam that covers a single note is only ~0.8 space wide, so the
+        # width floor has to be low enough to keep partial beams (a 16th-note
+        # pair prints as a long beam plus a short stub over the second note)
+        if r.width < space * 0.6:
             continue
         if not (staff.top - space * 10 <= mid <= staff.bottom + space * 10):
             continue
@@ -266,8 +275,13 @@ def rests_and_heads(pg, staff: D.StaffRow):
     rests: list[Rest] = []
     dots: list[tuple[float, float]] = []
     tuplet_marks: list[tuple[float, float, int]] = []
+    flags: list[tuple[float, float, float, float, int]] = []
     for g in D.glyphs(pg):
         f = g.font or ""
+        if g.text in FLAG_GLYPHS and "Opus" in f:
+            if in_band(g, staff, space, above=10.0, below=8.0):
+                flags.append((g.x0, g.cx, g.y0, g.y1, FLAG_GLYPHS[g.text]))
+            continue
         if "OpusText" in f and g.text.isdigit():
             if staff.top - space * 11 <= g.y0 <= staff.bottom + space * 6:
                 tuplet_marks.append((g.cx, g.y0, int(g.text)))
@@ -289,7 +303,7 @@ def rests_and_heads(pg, staff: D.StaffRow):
         elif g.text in ACCIDENTALS:
             heads.append(Head(g.cx, g.y0, g.y1, "acc",
                               acc=ACCIDENTALS[g.text], x0=g.x0, x1=g.x1))
-    return heads, rests, dots, tuplet_marks
+    return heads, rests, dots, tuplet_marks, flags
 
 
 def attach_accidentals(heads: list[Head]) -> list[Head]:
@@ -347,6 +361,28 @@ def attach_stems(heads: list[Head], stems_, staff: D.StaffRow):
             h.stem_tip = best[1][1] if h.stem_up else best[1][2]
 
 
+def attach_flags(heads: list[Head], flags, space: float) -> None:
+    """Mark heads that carry a printed flag, and how many.
+
+    A flag glyph is drawn to the *right* of the stem and its left edge lies on
+    the stem, so the test is horizontal coincidence plus vertical overlap with
+    the stem, not distance to the head.  A head that already has a beam cannot
+    also carry a flag: the two are exclusive in engraved notation.
+    """
+    for h in heads:
+        if h.stem_x is None or h.kind in ("whole", "acc"):
+            continue
+        for fx0, fcx, fy0, fy1, n in flags:
+            if not (abs(fx0 - h.stem_x) <= space * 0.55):
+                continue
+            if h.stem_up:
+                ok = fy1 >= (h.stem_tip or h.y0) - space * 3.0 and fy0 <= h.y0 + space * 0.5
+            else:
+                ok = fy0 <= (h.stem_tip or h.y1) + space * 3.0 and fy1 >= h.y1 - space * 0.5
+            if ok:
+                h.flags = max(h.flags, n)
+
+
 def count_beams(h: Head, beamlist, space: float) -> int:
     """How many beams attach to this note's stem, and are they at its tip?
 
@@ -390,7 +426,6 @@ def apply_dots(heads: list[Head], dots, staff: D.StaffRow):
             if not (h.x + space * 0.55 <= dx <= h.x + space * 2.4):
                 continue
             ref = h.y0 + (space * 2.0 if h.kind == "hollow" else space * 1.5)
-            # a dot sits on the line or in the space immediately above
             cand = [abs(dy - (ref - space * k)) for k in (0.0, 0.5, 1.0, 1.5)]
             d = min(cand)
             if d > space * 0.55:
@@ -421,6 +456,9 @@ def note_values(heads: list[Head], beamlist, staff: D.StaffRow):
             h.dur = 1.0
         elif h.beams >= 1:
             h.dur = 0.5 / (2 ** (h.beams - 1))
+        elif h.flags >= 1:
+            # a flag prints the value directly: quaver for one flag
+            h.dur = 0.5 / (2 ** (h.flags - 1))
         else:
             h.dur = 1.0
         if h.dot:
@@ -660,11 +698,12 @@ def group_chords(heads: list[Head], space: float) -> list[Chord]:
 def bars_of(pg, system: D.System, meter: tuple[int, int]):
     staff = system.staff
     space = staff.spacing / 4.0
-    heads, rests, dots, tmarks = rests_and_heads(pg, staff)
+    heads, rests, dots, tmarks, flags = rests_and_heads(pg, staff)
     heads = attach_accidentals(heads)
     stl = stems(pg, staff)
     bl = beams(pg, staff)
     attach_stems(heads, stl, staff)
+    attach_flags(heads, flags, space)
     apply_dots(heads, dots, staff)
     note_values(heads, bl, staff)
 
