@@ -14,7 +14,12 @@ Modules: `decode_real.py` (staves, systems, tab digits, barlines, noteheads,
 pitch), `rhythm.py` (stems, beams, rests, dots, tuplets → values), `solve.py`
 (meter-constrained solver), `measure.py` (acceptance measurements), `diag.py`
 (renders a system with the reading printed over it), `profile.py` (failure
-listing).
+listing), `voices.py` (the honest per-voice measurement), `gtdump.py` (renders
+one bar with the reading printed above each note, for hand-transcription).
+
+`measure.py` reports the share of bars whose ink accounts for them at zero
+invented cost, and `voices.py` reports the stricter per-voice figure. A "solved"
+count is not reported anywhere: see §3.
 
 ## 1. The files
 
