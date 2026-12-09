@@ -78,6 +78,9 @@ def structure(path):
     return systems, match, mismatch, diffs
 
 
+score_detail = []
+
+
 def rhythm_score(path):
     doc = pymupdf.open(path)
     ok = bad = 0
@@ -92,14 +95,17 @@ def rhythm_score(path):
             meter = carried if carried[0] else (4, 4)
             beats = meter[0] * 4.0 / meter[1]
             for bar in R.bars_of(pg, s, meter):
-                durs = [c.dur for c in bar.chords] + [r.dur for r in bar.rests]
-                v = bar.voices()
-                if (any(abs(t - beats) < 0.01 for t in v.values())
-                        or R.partition_ok(durs, beats, 1)
-                        or R.partition_ok(durs, beats, 2)):
+                # The note *values* are what we are judging: every chord must
+                # be used by a voice that fills the bar exactly.  A spare rest
+                # (courtesy rests are printed here) may be left over.
+                chord_durs = [c.dur for c in bar.chords]
+                rest_durs = [r.dur for r in bar.rests]
+                if (R.partition_ok_optional(chord_durs, rest_durs, beats, 1)
+                        or R.partition_ok_optional(chord_durs, rest_durs, beats, 2)):
                     ok += 1
                 else:
                     bad += 1
+                    score_detail.append((pg.number - 1, chord_durs, rest_durs))
     return ok, bad
 
 

@@ -91,6 +91,13 @@ class Chord:
     def voice(self) -> int:
         return self.heads[0].voice if self.heads else 0
 
+    @property
+    def pos(self) -> float:
+        """Rhythmic position: the stem, falling back to the notehead."""
+        if self.heads and self.heads[0].stem_x is not None:
+            return self.heads[0].stem_x
+        return self.x
+
 
 @dataclass
 class Bar:
@@ -310,19 +317,26 @@ def attach_accidentals(heads: list[Head]) -> list[Head]:
 # ---------------------------------------------------------------------------
 def attach_stems(heads: list[Head], stems_, staff: D.StaffRow):
     space = staff.spacing / 4.0
-    accs: dict[float, list[tuple[float, float, float]]] = {}
     for h in heads:
         if h.kind == "whole":
             continue
-        cy = h.y0 + (space * 2.0 if h.kind == "hollow" else space * 1.5)
+        cy = h.y0 + space * 2.0
         best = None
         for st in stems_:
             sx, sy0, sy1 = st
+            # horizontal: a stem is drawn on the left or right edge of the box
             dx = min(abs(sx - h.x0), abs(sx - h.x1))
             if dx >= space * 0.7:
                 continue
-            reach = 0.0 if sy0 <= cy <= sy1 else min(abs(sy0 - cy), abs(sy1 - cy))
-            if reach > space * 1.0:
+            # vertical: the stem is attached to the notehead, so it must touch
+            # the head's glyph box (it starts at the box edge, not the centre)
+            if sy1 < h.y0:
+                reach = h.y0 - sy1
+            elif sy0 > h.y1:
+                reach = sy0 - h.y1
+            else:
+                reach = 0.0
+            if reach > space * 2.0:
                 continue
             score = dx * 2.0 + reach
             if best is None or score < best[0]:
@@ -401,7 +415,8 @@ def note_values(heads: list[Head], beamlist, staff: D.StaffRow):
             continue
         h.beams = count_beams(h, beamlist, space)
         if h.kind == "hollow":
-            h.dur = 2.0
+            # a hollow head *with* a stem is a minim, without one a semibreve
+            h.dur = 2.0 if h.stem_x is not None else 4.0
         elif h.stem_x is None:
             h.dur = 1.0
         elif h.beams >= 1:
@@ -416,14 +431,25 @@ def note_values(heads: list[Head], beamlist, staff: D.StaffRow):
 # tuplets
 # ---------------------------------------------------------------------------
 def beam_groups(beamlist, space):
-    """Merge beam rects into groups that belong to one beamed run."""
+    """Merge beam rects into groups belonging to one beamed run.
+
+    Two voices can have beams that overlap in x while being far apart in y, so
+    a group is only extended by a beam that is close in *both* axes.  Without
+    this the melody's beam and the accompaniment's beam merge into one group
+    and any tuplet bound to that group swallows the wrong notes.
+    """
     groups = []
-    for bm in sorted(beamlist, key=lambda b: b[0]):
+    for bm in sorted(beamlist, key=lambda b: (min(b[2], b[3]), b[0])):
+        by = (bm[2] + bm[3]) / 2.0
         hit = None
         for g in groups:
-            if bm[0] <= g[1] + space * 1.2 and bm[1] >= g[0] - space * 1.2:
-                hit = g
-                break
+            if bm[0] > g[1] + space * 1.2 or bm[1] < g[0] - space * 1.2:
+                continue
+            gy = sum((x[2] + x[3]) / 2.0 for x in g[2]) / len(g[2])
+            if abs(by - gy) > space * 4.0:
+                continue
+            hit = g
+            break
         if hit is None:
             groups.append([bm[0], bm[1], [bm]])
         else:
@@ -431,6 +457,42 @@ def beam_groups(beamlist, space):
             hit[1] = max(hit[1], bm[1])
             hit[2].append(bm)
     return groups
+
+
+def under_beam(ch, beam, space) -> bool:
+    """Is this chord's stem tip attached to exactly this beam rect?
+
+    Both coordinates matter: the stem's x must lie inside the beam's span *and*
+    the stem's outer tip must reach the beam's height.  Checking x alone would
+    pull the accompaniment's notes into the melody's tuplet whenever the two
+    voices interleave inside one beam span.
+    """
+    h = ch.heads[0]
+    sx = h.stem_x
+    if sx is None:
+        return False
+    if not (beam[0] - space * 0.4 <= sx <= beam[1] + space * 0.4):
+        return False
+    if h.stem_tip is None:
+        return False
+    y_top = min(beam[2], beam[3])
+    y_bot = y_top + beam[4]
+    if h.stem_up:
+        d = h.stem_tip - y_top
+    else:
+        d = y_bot - h.stem_tip
+    return abs(d) <= space * 1.6
+
+
+def in_beam_group(ch, group, space, beamlist) -> bool:
+    """Is this chord beamed by one of the beams in `group`?"""
+    sx = ch.heads[0].stem_x
+    if sx is None:
+        return False
+    for bm in group[2]:
+        if bm[0] - space * 0.4 <= sx <= bm[1] + space * 0.4:
+            return True
+    return False
 
 
 def find_tuplets(staff: D.StaffRow, beamlist, tuplet_marks):
@@ -448,14 +510,18 @@ def find_tuplets(staff: D.StaffRow, beamlist, tuplet_marks):
             if not (g[0] - space * 3.0 <= nx <= g[1] + space * 3.0):
                 continue
             # the digit sits above the beams of its group
-            above = min(b[2] for b in g[2])
-            d = above - ny
+            # the beam that carries this digit is the one directly below it
+            under = [b for b in g[2] if b[0] - space * 3.0 <= nx <= b[1] + space * 3.0]
+            if not under:
+                continue
+            bm = min(under, key=lambda b: abs(min(b[2], b[3]) - ny))
+            d = min(bm[2], bm[3]) - ny
             if not (-space * 1.0 <= d <= space * 7.0):
                 continue
             if best is None or abs(d) < best[0]:
-                best = (abs(d), (g[0], g[1]))
+                best = (abs(d), g, bm)
         if best:
-            out.append((num, best[1][0], best[1][1]))
+            out.append((num, best[1], best[2]))
     return out
 
 
@@ -471,8 +537,10 @@ def implicit_triplets(staff: D.StaffRow, chords, beamlist, space: float):
     for g in beam_groups(beamlist, space):
         gx0, gx1, rects = g[0], g[1], g[2]
         inside = [c for c in chords
-                  if gx0 - space * 1.5 <= c.x <= gx1 + space * 1.5
-                  and c.heads and c.heads[0].beams >= 1]
+                  if gx0 - space * 1.5 <= c.pos <= gx1 + space * 1.5
+                  and c.heads and c.heads[0].beams >= 1
+                  and c.heads[0].stem_x is not None
+                  and in_beam_group(c, g, space, beamlist)]
         if len(inside) != 3:
             continue
         vals = {round(c.dur, 4) for c in inside}
@@ -481,23 +549,36 @@ def implicit_triplets(staff: D.StaffRow, chords, beamlist, space: float):
         # the group must not already carry a printed tuplet digit
         if any(c.heads[0].tuplet for c in inside):
             continue
-        outs.append((3, gx0, gx1))
+        outs.append((3, g, g[2][0]))
     return outs
 
 
-def apply_tuplets(events, tuplets):
-    """Scale a tuplet's members so the group fits its normal duration.
+tuplets_x: dict[int, float] = {}
 
-    Three quavers in the time of two: each member keeps 2/3 of its value.
+
+def apply_tuplets(events, tuplets, space: float) -> None:
+    """Scale each tuplet's members so the group fits its normal duration.
+
+    Three quavers in the time of two: each member keeps 2/3 of its value.  A
+    member is a chord whose stem is beamed by that tuplet's beam group - x
+    overlap alone is not enough, because the other voice's notes interleave
+    with the tuplet and would otherwise be scaled too.
     """
-    for (num, x0, x1) in tuplets:
-        members = [e for e in events
-                   if x0 - 1.0 <= e.x <= x1 + 1.0
-                   and not getattr(e, "tuplet", 0)]
-        if not members:
+    for (num, group, beam) in tuplets:
+        cand = sorted((e for e in events
+                       if isinstance(e, Chord)
+                       and not e.heads[0].tuplet
+                       and under_beam(e, beam, space)),
+                      key=lambda e: e.pos)
+        if not cand:
             continue
+        # A tuplet holds exactly `num` notes.  When its beam group carries
+        # more candidates than that (the accompaniment can start inside the
+        # same beam span), the tuplet is the run that begins the group: that
+        # is where these scores engrave the digit.
+        members = cand[:num]
         for e in members:
-            e.tuplet = num
+            e.heads[0].tuplet = num
         factor = (num - 1.0) / num
         for e in members:
             e.dur *= factor
@@ -547,21 +628,27 @@ def group_chords(heads: list[Head], space: float) -> list[Chord]:
             cols.append([h])
     out: list[Chord] = []
     for col in cols:
-        groups: dict[float, list[Head]] = {}
+        groups: dict[tuple, list[Head]] = {}
         loose: list[Head] = []
         for h in col:
-            if h.stem_x is None:
+            if h.stem_x is None and h.kind == "hollow":
+                # a stemless hollow head is a whole note: its own rhythmic
+                # event, even when a shorter note of the other voice starts in
+                # the same column (common in this engraving's accompaniment)
+                key = ("whole", round(h.y0, 1))
+            elif h.stem_x is None:
+                # a filled head printed without a stem (this arrangement's
+                # thumb notes) still sounds *with* its column
                 loose.append(h)
+                continue
             else:
-                key = round(h.stem_x, 1)
-                groups.setdefault(key, []).append(h)
-        if not groups:
-            groups[round(col[0].x, 1)] = list(col)
-            loose = []
-        else:
+                key = ("stem", round(h.stem_x, 1))
+            groups.setdefault(key, []).append(h)
+        if loose:
+            if not groups:
+                groups[("loose", 0)] = []
             biggest = max(groups.items(), key=lambda kv: len(kv[1]))[1]
-            for h in loose:
-                biggest.append(h)
+            biggest.extend(loose)
         for members in groups.values():
             c = Chord(min(h.x for h in members), 0.0, members)
             c.dur = max(h.dur for h in members)
@@ -596,12 +683,12 @@ def bars_of(pg, system: D.System, meter: tuple[int, int]):
 
     chords = group_chords(heads, space)
     tuplets = find_tuplets(staff, bl, tmarks)
-    seen = [(round(a, 1), round(b, 1)) for _, a, b in tuplets]
+    seen = [(round(b[0], 1), round(b[1], 1)) for _, g, b in tuplets]
     for t in implicit_triplets(staff, chords, bl, space):
-        if (round(t[1], 1), round(t[2], 1)) not in seen:
+        if (round(t[1][0], 1), round(t[1][1], 1)) not in seen:
             tuplets.append(t)
-            seen.append((round(t[1], 1), round(t[2], 1)))
-    apply_tuplets(chords + rests, tuplets)
+            seen.append((round(t[1][0], 1), round(t[1][1], 1)))
+    apply_tuplets(chords, tuplets, space)
 
     xs = D.barlines(D.vlines(pg), system.tab)
     xs = [staff.x0] + [x for x in xs if staff.x0 < x <= staff.x1] + [staff.x1]
@@ -716,6 +803,27 @@ def meters_of_page(pg) -> dict[int, tuple[int, int]]:
 
 def staff_rows_of(pg):
     return [s.staff for s in D.classify(D.staff_rows(pg)) if s.staff]
+
+
+def partition_ok_optional(required, optional, beats: float,
+                          nvoices: int = 2) -> bool:
+    """Partition where `required` must all be used but `optional` may be skipped.
+
+    Courtesy rests are printed in these scores that no voice needs, so a rest
+    may be dropped; every note value, however, must belong to a voice that
+    fills the bar exactly.
+    """
+    if not optional:
+        return partition_ok(required, beats, nvoices)
+    if len(optional) > 10:
+        return partition_ok(required, beats, nvoices)
+    for mask in range(1 << len(optional)):
+        vals = list(required) + [o for i, o in enumerate(optional)
+                                 if (mask >> i) & 1]
+        # every voice must be full, so the total has to be a multiple
+        if partition_ok(vals, beats, nvoices):
+            return True
+    return False
 
 
 def report(path: str) -> int:

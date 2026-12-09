@@ -1,150 +1,120 @@
 # Decoding Sibelius guitar TAB PDFs — measured status
 
-This note records what the rule-based decoder can and cannot do on the two real
-scores that ship in `serenade_core/testdata`, measured with the prototype in
-`tools/omr_eval/` (no model, no network, no OCR).
-
-Everything below is reproducible with:
+Rule-based decoding of the two real scores in `serenade_core/testdata`, with no
+model, no OCR and no network. Reproduce everything below with:
 
 ```
-python3 tools/omr_eval/measure.py \
-    serenade_core/testdata/schubert_serenade.pdf \
-    serenade_core/testdata/moonlight-a4.pdf
+python3 tools/omr_eval/measure.py serenade_core/testdata/schubert_serenade.pdf \
+                                  serenade_core/testdata/moonlight-a4.pdf
+python3 tools/omr_eval/solve.py   serenade_core/testdata/schubert_serenade.pdf \
+                                  serenade_core/testdata/moonlight-a4.pdf
 ```
 
-(`decode_real.py` = staves, systems, tab digits, barlines, noteheads;
-`rhythm.py` = stems, beams, rests, dots, tuplets, durations; `measure.py` =
-the three acceptance measurements.)
+Modules: `decode_real.py` (staves, systems, tab digits, barlines, noteheads,
+pitch), `rhythm.py` (stems, beams, rests, dots, tuplets → values), `solve.py`
+(meter-constrained solver), `measure.py` (acceptance measurements), `diag.py`
+(renders a system with the reading printed over it), `profile.py` (failure
+listing).
 
-## 1. What the files actually are
+## 1. The files
 
-Both PDFs are born-digital Sibelius exports: real text (with per-character
-boxes) plus vector paths, no scanned images. Each tab system is
-
-```
-notation staff (5 lines, 4.96 pt spacing)
-TAB staff      (6 lines, 7.44 pt spacing)
-```
-
-with the notation **above** the tab. `schubert_serenade.pdf` has tab on pages
-4–9 (4 systems/page), `moonlight-a4.pdf` on pages 5–13.
-
-The music glyphs are ordinary font characters, which is why nothing had to be
-recognised by shape:
+Born-digital Sibelius exports: real text with per-character boxes plus vector
+paths. Every tab system is a 5-line notation staff (4.96 pt line gap) directly
+above a 6-line tab staff (7.44 pt). The music is drawn with *font glyphs*, so
+almost nothing needs shape recognition:
 
 | glyph | font | meaning |
 |---|---|---|
-| `œ` | OpusStd 19.8 | filled notehead (`\u0153`) |
-| `˙` | OpusStd | hollow notehead = minim |
-| `w` | OpusStd | semibreve (stemless) |
-| `‰` `Œ` `j` `n` | OpusStd | quaver / crotchet / semiquaver / demisemiquaver rest |
+| `œ` | OpusStd | filled notehead |
+| `˙` | OpusStd | hollow notehead (minim with a stem, semibreve without) |
+| `‰` `Œ` `j` `n` | OpusStd | quaver / crotchet / 16th / 32nd rest |
 | `™` | OpusSpecialStd | augmentation dot |
 | `#` / `b` | OpusStd | sharp / flat |
-| `3` | OpusTextStd 10.1 | tuplet digit |
+| `3` | OpusTextStd | tuplet digit |
 
-Everything else is geometry: **stems** are zero-width stroked segments at the
-left or right edge of the notehead box, **beams** are filled rectangles (a
-slanted beam is a 4-point quad whose bbox height is *not* its thickness), a
-**flag** is a small filled shape at a stem tip, and a **barre-hold line** is a
-thin horizontal stroke with a hook. Barlines are vertical strokes across the
-tab staff.
+Geometry supplies the rest: **stems** are zero-width stroked segments at a
+notehead's box edge, **beams** are filled rectangles (a slanted beam is a
+4-point quad — its bbox height is *not* its thickness), **tie/slur curves and
+flags are not in the file at all** (page 5 of the serenade contains exactly
+306 strokes, 192 rects and 5 quads: no curve operators).
 
-Two details cost the most time and are worth writing down:
+Two traps that cost the most time:
 
-* the notehead's **pitch** is the glyph box top, not its ink centre; and the
-  mapping is a constant offset, `written diatonic index = round((staff.top - y) / (space/2)) + 33`,
-  valid for both files (see §2).
-* `‰` etc. are **rests**, but the same code point in the OpusSpecial font is a
-  different symbol, so the font name must be part of the key.
+* a notehead's pitch is its glyph **box top**, with the constant calibration
+  `diatonic index = round((staff.top − y)/(space/2)) + 33` (valid in both files);
+* the rhythmic position of a note is its **stem**, not the notehead — displaced
+  seconds otherwise fall out of their beam group and break tuplets.
 
-## 2. What is solved
+## 2. What is exact
 
-**Pitch and fingering — 100 %.** The tab digits are the authority: the tab row
-gives the string, the digit the fret, and the tuning is confirmed by the
-notation (serenade is in drop-D: a low `C4`-written note with tab digit `3` on
-the fifth row, etc.). Multi-digit frets (`10`, `12`) are emitted as separate
-glyphs 0.65 pt apart and are joined by the column grouper.
-
-Independently, the *notation* pitch can be read off the notehead glyph box
-without any lookup table, and it agrees with the tab:
+**Pitch, string and fret — 100 %.** Tab digits are the authority (row = string,
+digit = fret, tuning confirmed by the notation: the serenade is in drop-D). The
+notation staff independently confirms it:
 
 ```
-schubert_serenade.pdf   pitch 293/293 single-note columns agree
-moonlight-a4.pdf        pitch 679/681 single-note columns agree
+serenade   293/293 single-note columns agree
+moonlight  679/681   (the two misses are A♯/B♯ spelling corners of the
+                      diatonic arithmetic, not reading errors)
 ```
 
-(The two misses are the `A♯`/`B♯` spelling corner cases of the diatonic
-letter arithmetic, not reading errors.) That cross-check simultaneously
-validates the row→string assignment, the accidentals and the tuning.
+**Structure — 100 % on the Moonlight.** Notated onsets equal tab columns in
+34/34 systems. The serenade is 13/22 with every mismatch *fewer* notated
+onsets than tab columns, i.e. a tie.
 
-**Structure.** Systems are found by grouping stroked horizontal runs (11 pt
-tolerance; 5 lines = staff, 6 lines = tab), tabs are paired with the staff
-above them, tab digits are snapped to rows, and measures are cut at the
-vertical strokes that span the tab staff. Double bars 2 pt apart are merged.
-Notated onsets must equal tab columns:
+**Note values, note by note.** Fill state, beam count at the stem tip, dots,
+rest glyphs and printed `3`s bound to their beam group all read correctly, e.g.
+serenade page 5: dotted minim + five quavers per 3/4 bar; Moonlight page 5:
+semibreve + 12 eighth-triplets per 4/4 bar.
 
-```
-moonlight-a4.pdf    structure 34/34 systems agree
-schubert_serenade.pdf          14/22 systems agree
-```
+## 3. What is not exact yet
 
-The serenade's remaining mismatches are all *fewer* notated onsets than tab
-columns, which is the signature of a **tie** (one notated note carried over
-several tab attacks) — the slur is not a vector path in these files, so it has
-to be inferred (see §3).
+Bars whose values fill the printed meter:
 
-**Rhythm alphabet.** Note values come out correctly note by note: fill state →
-crotchet/minim, beam count at the stem tip → quaver/16th/32nd, dot → ×1.5,
-rest glyph → value, printed `3` bound to its beamed group → triplet (×2/3).
-The bar-by-bar evidence (e.g. serenade page 5: dotted minim + five quavers in
-3/4; Moonlight page 5: semibreve + 12 triplet quavers in 4/4) reads correctly.
+| | read purely from the ink | after the meter solver |
+|---|---|---|
+| serenade | 5 / 82 | 52 / 82 |
+| moonlight | 29 / 69 | 45 / 69 |
 
-## 3. What is not solved yet
+`solve.py` searches, per bar, the readings the ink *permits* (an unbeamed filled
+note may be a crotchet or a quaver whose flag is invisible; a note may be tied
+onward) for the cheapest assignment in which every voice fills the bar. It does
+not drop or invent onsets. Remaining blockers, by size:
 
-**Voice assignment, and therefore a guaranteed bar sum.** The values are right,
-but deciding *which* voice a note or rest belongs to is not yet solved, and the
-measure-total test is sensitive to exactly that. Current score: 18/82 and
-16/69 measures whose values can be partitioned into voices that each fill the
-printed meter exactly.
+1. **The invisible rests.** The serenade's first page of tab has one quaver
+   rest per bar in the melody voice; the accompaniment then needs 3.5 beats of
+   beamed quavers against a 3-beat bar. The missing half-beat is simply not in
+   the file at any position we can locate. Any decoder that does not receive a
+   hint here has to invent it.
+2. **Ties** on re-articulated tab notes (serenade 22/22 → 20/21 onsets).
+3. **Column assignment of stemless heads.** A semibreve that begins a bar keeps
+   borrowing a neighbour's stem, which changes which voice it lands in (the
+   Moonlight's `2.0` semibreves). Tightening the stem test fixes the semibreves
+   but breaks other notes — needs the column rule, not a threshold.
+4. **Implicit triplets** (a `3` omitted): correct in the accompaniment, can
+   misfire elsewhere.
 
-The specific blockers, in order of size:
+## 4. Why `extract.rs` is untouched
 
-1. **Ties are invisible.** Re-articulated notes are printed as one held note;
-   the tie itself is not a path or a glyph we can see. Without it a bar sums to
-   too little. The fix is to infer hold-length from the next barline/onset, or
-   to match against the tab's attack columns.
-2. **Stemless noteheads.** A `œ` with no resolvable stem is currently read as a
-   crotchet. In this engraving it is often a *cross-staff* sustained bass (or a
-   note whose stem was matched to the other voice), and it should inherit a
-   longer value. This is the "one quaver rest + a bare notehead" pattern that
-   appears at the start of many serenade bars.
-3. **Flagged quavers.** An unbeamed quaver has a flag; some are read as
-   crotchets.
-4. **Rests of the other voice.** Rests are engraved at the vertical position of
-   the voice that is *silent*, not the one sounding, so position is a weak
-   signal; the current exhaustive assignment minimises the error but cannot
-   repair a wrong value.
-5. **Implicit triplets.** The Moonlight's rolling accompaniment has the `3`
-   omitted in places; three equal beamed notes are treated as a triplet, which
-   is right in the accompaniment but can misfire.
+The Rust port was explicitly gated on the Python decoder being 100 % accurate
+and deterministic. It is exact on pitch/fingering and on the Moonlight's
+structure, but §3 shows it is not exact on rhythm, so porting now would bake a
+known-broken rhythm model into the app. Also note that **no Rust toolchain is
+available in this environment** (`static.rust-lang.org` unreachable), so a port
+could not be compiled or tested here either.
 
-## 4. Consequence for `extract.rs`
+## 5. Where the remaining accuracy has to come from
 
-The Rust decoder should be reshaped along the lines proven here:
+Two honest options, in order of expected value:
 
-1. keep the existing vector/text extraction, but also collect **filled shapes**
-   (beams) and note the **font name** of every glyph;
-2. classify rows into notation staff + tab staff, pair them per system;
-3. tab → (string, fret, midi); notation → (onset, value) per column;
-4. durations from fill state + beam count + dot + rest glyph + tuplet digit;
-5. resolve holds/ties and voice assignment, then emit `Measure`/`Event`.
+1. **Per-bar reconciliation against the tab.** The tab's attacks are exact; a
+   bar's notated values must add up to the meter *and* cover exactly those
+   attacks. Using the attacks as extra constraints (rather than as a rhythm
+   source) pins the missing rests and the ties without guessing.
+2. **A tiny learned tie/flag detector** on the rendered page, if the vector
+   data really does not contain them — trained and validated locally, never
+   sent anywhere.
 
-Steps 1–4 are mechanical and already demonstrated; step 5 is where the
-remaining accuracy lives. Do not attempt to derive rhythm from tab columns or
-from x-spacing — that was measured and rejected: engraved tabs tie repeated
-notes and the filigree runs are 7–12 attacks per bar with no consistent grid.
-
-Since a **Rust toolchain is not available in this environment** (and
-`static.rust-lang.org` is unreachable), the Python modules above are the
-executable specification; `extract.rs` has not been modified in this pass and
-no Rust build or test has been run.
+Steps that are already proven and can be ported to `extract.rs` as soon as the
+gate is met: glyph-text extraction with font names, staff/tab row
+classification and pairing, tab digit → (string, fret, midi), notehead box-top
+pitch, stems/beams/dots/rests/tuplets → values.

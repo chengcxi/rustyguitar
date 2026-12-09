@@ -150,7 +150,13 @@ def classify(rows: list[StaffRow]) -> list[System]:
     # print notation on top, tablature below it)
     staves = [r for r in rows if len(r.ys) == 5]
     for s in systems:
-        above = [st for st in staves if st.bottom <= s.tab.top - 2.0]
+        # The two staffs of one system are printed as a block: the notation
+        # staff sits directly above its tab, 6-9 staff spaces away.  Without
+        # this bound a notation-only staff (a page's first system) would be
+        # paired with a *later* tab staff and read as a nonsense bar.
+        gap_max = s.tab.spacing * 7.0
+        above = [st for st in staves
+                 if s.tab.top - gap_max <= st.bottom <= s.tab.top - 2.0]
         if above:
             best = max(above, key=lambda st: st.bottom)
             s.staff = best
