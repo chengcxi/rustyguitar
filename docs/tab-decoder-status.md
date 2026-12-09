@@ -27,16 +27,30 @@ almost nothing needs shape recognition:
 |---|---|---|
 | `œ` | OpusStd | filled notehead |
 | `˙` | OpusStd | hollow notehead (minim with a stem, semibreve without) |
-| `‰` `Œ` `j` `n` | OpusStd | quaver / crotchet / 16th / 32nd rest |
+| `‰` `Œ` | OpusStd | quaver / crotchet rest |
+| `j` | OpusStd | **quaver flag**, not a rest — its left edge sits on the stem |
+| `n` | OpusStd | natural sign ♮, not a rest |
+| `m` | OpusStd | mordent ornament |
 | `™` | OpusSpecialStd | augmentation dot |
 | `#` / `b` | OpusStd | sharp / flat |
 | `3` | OpusTextStd | tuplet digit |
 
 Geometry supplies the rest: **stems** are zero-width stroked segments at a
 notehead's box edge, **beams** are filled rectangles (a slanted beam is a
-4-point quad — its bbox height is *not* its thickness), **tie/slur curves and
-flags are not in the file at all** (page 5 of the serenade contains exactly
-306 strokes, 192 rects and 5 quads: no curve operators).
+4-point quad — its bbox height is *not* its thickness).
+
+**Flags are printed.** This corrects an earlier reading of the file. A flagged
+note carries a `j` glyph whose left edge lies on the stem, so
+`|glyph.x0 − stem.x| ≤ 0.55 space` plus vertical overlap with that stem
+identifies it. Whether the glyph is a *flag* or a *rest* is decided by that
+attachment, not by the character: a `j` that touches a stem is the flag of that
+note, a `j` that touches nothing is a rest. The serenade has 42 such flags
+(37 single, 5 double) and moonlight none — so moonlight's rhythm has to come
+almost entirely from beams, dots and the metre.
+
+Tie/slur curves are still absent: there is no curve operator anywhere in either
+file (page 5 of the serenade: 306 strokes, 192 rects, 5 quads), so a tie is
+never directly visible.
 
 Two traps that cost the most time:
 
@@ -68,17 +82,61 @@ semibreve + 12 eighth-triplets per 4/4 bar.
 
 ## 3. What is not exact yet
 
-Bars whose note values fill the printed meter:
+Bars whose note values fill the printed meter, with **no invented detail** —
+i.e. the ink alone accounts for the bar, in every voice:
 
-| | chords alone | chords + rests | after the meter solver |
-|---|---|---|---|
-| serenade | 5 / 82 | 26 / 82 | 52 / 82 |
-| moonlight | 29 / 69 | 38 / 69 | 45 / 69 |
+| | pure ink reading | after corrections (now) |
+|---|---|---|
+| serenade | 5 / 82 | **6 / 82** |
+| moonlight | 29 / 69 | **25 / 69** |
 
-`solve.py` searches, per bar, the readings the ink *permits* (an unbeamed filled
-note may be a crotchet, or a quaver whose flag is not in the file; a hollow note
-may be a minim, dotted minim or semibreve) for the cheapest assignment in which
-every voice fills the bar. It never drops or invents an onset.
+The moonlight number went *down* from 29 to 25 on purpose: the older count was
+inflated by glyphs that are not rests at all (`n` is a natural sign, `j` is a
+quaver flag), and each of those phantom rests helped a bar "add up" for the
+wrong reason.
+
+A *solved* count is not a useful acceptance number and is no longer quoted as
+one. `decide.solve()` can always reach the meter if it is allowed to choose each
+chord's voice and to invent hidden rests — that is underdetermined by
+construction, and measuring it produced the wildly different 26/82, 52/82,
+67/82, 75/82, 82/82 figures this document has carried over time. The honest
+question is the one in the table above: does the ink, read as printed, account
+for the bar?
+
+### The dominant remaining error, measured
+
+Fixing each chord's voice from its stem direction and summing per voice gives a
+very clean signature across the serenade:
+
+```
+one voice sums exactly to 3.0, the other to 4.0    28 bars
+one voice exact, the other to 5.0                  17 bars
+```
+
+One voice is right and the other is too long by a whole beat. The cause is in
+the melody: in a 3/4 bar the upper voice opens with a quaver rest plus five
+quavers and then **repeats the quaver run**, and the engraver writes the second
+run's noteheads without drawing its beam — the beam is not missing from the
+file, it was never drawn, because the accompaniment's stems already occupy that
+vertical space. So the melody's second half is indistinguishable, in the vector
+data *and in the rendered page*, from crotchets plus a dotted value. The
+serenade has no flags on those notes to give the value away (only 42 flags in
+the whole score, all of them in other figures).
+
+That makes the tab the only remaining authority for those bars — which is why
+the next step is attack-driven, not threshold-driven.
+
+The signature is exact: **all 28** bars showing "one voice 3.0, the other 4.0"
+contain exactly one unbeamed, unflagged filled melody note, and that note is the
+displaced notehead of a quaver run whose beam was never drawn. One note per bar,
+never two, and the bar is always 1.0 beat over. So this single cause accounts for
+28 of the serenade's 76 non-exact bars, and fixing it needs a rule of the form
+"an unbeamed filled note directly above/below a beamed note of the same column is
+part of the other voice's beam group" — a *grouping* rule, not a value rule, so
+it can be tested against the metre without inventing flags. That is the next
+piece of work. (`decide.solve()` already finds these readings — it does it by
+paying cost 1 for a hidden flag — which is why its "solved" count is high while
+the honest count is not.)
 
 ### The worked counter-example
 

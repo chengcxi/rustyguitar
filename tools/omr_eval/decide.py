@@ -67,7 +67,7 @@ def candidates(ch, room: float | None = None) -> list[tuple[float, int]]:
 
 
 def solve(chords, beats: float, nvoices: int = MAX_VOICES, rooms=None,
-          rests=()):
+          rests=(), trailing: bool = False):
     """Cheapest assignment letting ``nvoices`` voices each fill ``beats``.
 
     ``rests`` are printed rest glyphs.  Their identity is unambiguous (the
@@ -107,12 +107,21 @@ def solve(chords, beats: float, nvoices: int = MAX_VOICES, rooms=None,
         frontier = nxt
         if not frontier:
             return None
+    # A printed score simply stops printing a voice after its last note: the
+    # pedal minim in moonlight's arpeggio figures is followed by two beats of
+    # silence with no rest drawn.  That silence is not a hidden detail, but it
+    # is only ever *trailing* -- a gap in the middle of a bar would mean we
+    # misread a value, so it is not allowed.
     best = None
     for state, (cost, path) in frontier.items():
-        if any(x == target for x in state) and all(
-                x in (0, target) for x in state):
-            if best is None or cost < best[0]:
-                best = (cost, path)
+        if not any(x == target for x in state):
+            continue          # the melody always fills its bar exactly
+        if any(x > target for x in state):
+            continue
+        if not trailing and any(x not in (0, target) for x in state):
+            continue
+        if best is None or cost < best[0]:
+            best = (cost, path)
     if best is None:
         return None
     return best

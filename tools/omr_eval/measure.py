@@ -121,8 +121,10 @@ def main():
         print(f"  structure: {m}/{systems} systems with tab columns == notation onsets"
               f"  (mismatches tab/notated: {sorted(diffs)[:6]})")
         print(f"  pitch    : {ok}/{ok + bad} single-note columns agree with the staff")
-        print(f"  rhythm   : {rok}/{rok + rbad} bars decided under the meter"
-              f"  ({pure_ok[0]} of them at zero hidden-detail cost)")
+        total = rok + rbad
+        print(f"  rhythm   : {pure_ok[0]}/{total} bars read with NO invented detail"
+              f"  (the other {total - pure_ok[0]} need flags/rests/values we"
+              f" cannot see; {rbad} admit no reading at all)")
 
 
 if __name__ == "__main__":
